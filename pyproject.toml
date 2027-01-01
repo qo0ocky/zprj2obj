@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zprj2obj"
+version = "0.1.0"
+description = "Offline, zero-dependency Python converter from Marvelous Designer / CLO3D (.zprj / .zpac) garments to Wavefront OBJ + MTL."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+zprj2obj = "zprj2obj.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zprj2obj"]

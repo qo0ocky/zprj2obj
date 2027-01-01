@@ -1,0 +1,69 @@
+# zprj2obj
+
+Offline, zero-dependency Python parser and converter for Marvelous Designer / CLO3D garment files (`.zprj` and `.zpac`) to standard Wavefront `.obj` + `.mtl`.
+
+No Marvelous Designer or CLO3D installation is required.
+
+## Installation
+
+```bash
+# Install directly as a CLI tool via uv
+uv tool install git+https://github.com/qo0ocky/zprj2obj.git
+
+# Or clone for local development
+git clone https://github.com/qo0ocky/zprj2obj.git
+cd zprj2obj
+uv sync
+```
+
+## Features
+
+- **Pure Python standard library** — zero external runtime dependencies.
+- **Supports `.zprj` and `.zpac`** — manually verified on real `.zprj` / `.zpac` garments saved with Marvelous Designer 9, 10, 12, and Personal builds (automated tests use synthetic fixtures).
+- **3D Garment Geometry** — extracts draped 3D vertex positions (`baPosition3D`), triangle topology (`baTri`), smooth normals, and per-pattern winding (`bNormalFlippedPattern`).
+- **Dual UV Modes**:
+  - `atlas` (default): transforms 2D pattern coordinates (`baRest`) through `m3LtoUV · inv(mapTransformer2D.m3Matrix) / 1000` (falling back to `m3LtoUV · baTex / 1000` when 2D transform metadata is absent) to reproduce `[0, 1]` UV Editor tile coordinates compatible with baked diffuse maps such as `garment_[Diffuse].png`.
+  - `pattern`: exports physical 2D rest pattern coordinates (`baRest` scaled to output units) for downstream cloth simulation pipelines.
+- **Thin & Thick Export**:
+  - `--thin` (default): clean single-layer mid-surface mesh.
+  - `--thick`: generates front/back offset shells plus stitched boundary rim using each pattern's rendering thickness (or `--thickness-mm`).
+- **Buttons (`.btn`) & Fabric Materials**:
+  - Extracts button meshes embedded inside `.btn` entries transformed by `m4OffsetMatrix` (disable with `--no-buttons`).
+  - Exports `.mtl` with fabric base/diffuse colors, opacity, and embedded textures extracted from the `.zpac` archive.
+
+## Usage
+
+```bash
+# Convert a single .zprj or .zpac file to OBJ + MTL
+zprj2obj garment.zprj -o garment.obj
+
+# Export with physical 2D pattern coordinates (ideal for cloth simulation)
+zprj2obj garment.zprj -o garment.obj --uv-mode pattern --no-buttons
+
+# Export thickened double-sided shells (1.0 mm thickness)
+zprj2obj garment.zprj -o garment_thick.obj --thick --thickness-mm 1.0
+
+# Inspect patterns, fabrics, buttons, and UV ranges without writing files
+zprj2obj info garment.zprj
+```
+
+## Python API
+
+```python
+from zprj2obj import load_garment, write_obj
+
+garment = load_garment("garment.zprj")
+write_obj(garment, "garment.obj", uv_mode="atlas", include_buttons=True)
+```
+
+## Tests
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+Automated unit tests run on purely synthetic `.pac` / `.zprj` fixtures (no proprietary files are bundled in this repository). Real-world compatibility across MD 9 / 10 / 12 / Personal garments was verified manually outside CI.
+
+## Scope & Legal Notice
+
+This repository contains only original Python source code for reading `.zprj` / `.zpac` containers for interoperability with open 3D tools such as Blender. It does not bundle, redistribute, or invoke any proprietary Marvelous Designer or CLO3D binaries or assets. Licensed under MIT (see [LICENSE](LICENSE)).
