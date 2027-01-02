@@ -1,6 +1,6 @@
 # zprj2obj
 
-Offline, zero-dependency Python parser and converter for Marvelous Designer / CLO3D garment files (`.zprj` and `.zpac`) to standard Wavefront `.obj` + `.mtl`.
+Offline, zero-dependency Python parser and converter for Marvelous Designer / CLO3D garment files (`.zprj` and `.zpac`) to standard Wavefront `.obj` + `.mtl`, with the physical fabric properties as JSON.
 
 No Marvelous Designer or CLO3D installation is required.
 
@@ -30,18 +30,23 @@ uv sync
 - **Buttons (`.btn`) & Fabric Materials**:
   - Extracts button meshes embedded inside `.btn` entries transformed by `m4OffsetMatrix` (disable with `--no-buttons`).
   - Exports `.mtl` with fabric base/diffuse colors, opacity, and embedded textures extracted from the `.zpac` archive.
+- **Physical Fabric Properties** — stretch, shear, bending, weight, thickness and friction of every fabric as `.fabric.json` (disable with `--no-fabric`), see [below](#fabric-properties).
+- **One Zip by Default** — all files of a garment in one archive; an output name ending in `.obj` writes loose files instead.
 
 ## Usage
 
 ```bash
-# Convert a single .zprj or .zpac file to OBJ + MTL
+# Convert a single .zprj or .zpac file; writes garment.zip
+zprj2obj garment.zprj
+
+# Write loose files instead: garment.obj, garment.mtl, garment.fabric.json, garment_textures/
 zprj2obj garment.zprj -o garment.obj
 
 # Export with physical 2D pattern coordinates (ideal for cloth simulation)
-zprj2obj garment.zprj -o garment.obj --uv-mode pattern --no-buttons
+zprj2obj garment.zprj --uv-mode pattern --no-buttons
 
 # Export thickened double-sided shells (1.0 mm thickness)
-zprj2obj garment.zprj -o garment_thick.obj --thick --thickness-mm 1.0
+zprj2obj garment.zprj -o garment_thick.zip --thick --thickness-mm 1.0
 
 # Inspect patterns, fabrics, buttons, and UV ranges without writing files
 zprj2obj info garment.zprj
@@ -50,11 +55,56 @@ zprj2obj info garment.zprj
 ## Python API
 
 ```python
-from zprj2obj import load_garment, write_obj
+from zprj2obj import load_garment, write_obj, write_zip
 
 garment = load_garment("garment.zprj")
-write_obj(garment, "garment.obj", uv_mode="atlas", include_buttons=True)
+write_zip(garment, "garment.zip", uv_mode="atlas", include_buttons=True)
+write_obj(garment, "garment.obj", write_fabric=False)  # loose files, same options
 ```
+
+## Fabric Properties
+
+OBJ and MTL have no place for physical properties, so they are written to `garment.fabric.json`. `name` is the material name in the OBJ (`usemtl`) and the MTL (`newmtl`), `patterns` lists the pattern pieces made of that fabric.
+
+```json
+{
+  "format": "zprj2obj.fabric",
+  "version": 1,
+  "source": "garment.zprj",
+  "raw_units": { "fSuK": "g/s^2", "fBuK": "g*mm^2/(s^2*rad)", "fDensity": "g/mm^2" },
+  "fabrics": [
+    {
+      "index": 0,
+      "name": "Fabric_0",
+      "preset": "Default",
+      "patterns": ["Pattern2D_1", "Pattern2D_2"],
+      "si": {
+        "stretch_stiffness_u_n_per_m": 100.0,
+        "stretch_stiffness_v_n_per_m": 100.0,
+        "shear_stiffness_n_per_m": 10.0,
+        "bending_stiffness_u_n_m": 1e-07,
+        "bending_stiffness_v_n_m": 6e-07,
+        "areal_density_kg_per_m2": 0.3,
+        "thickness_m": 0.0005,
+        "friction_coefficient": 0.03
+      },
+      "raw": { "fSuK": 100000.0, "fBuK": 100.0, "fDensity": 0.0003 }
+    }
+  ]
+}
+```
+
+(`raw_units` and `raw` are shortened here.)
+
+- `raw` holds every number of the fabric's physical properties as stored in the garment file, under its original key.
+- `si` holds the same values in SI units, for the keys listed in `raw_units`. A value the file does not contain is left out.
+- The file format is not documented. The units follow published CLO fabric data and were checked for plausibility against named fabric presets (a 468 g/m² rib knit is stored as 0.000468).
+- `u` and `v` are the two fabric directions as named in the file. Which one is weft and which one is warp has not been verified.
+- The values belong to the solver of Marvelous Designer / CLO3D. Other solvers may need their own calibration.
+
+## Privacy
+
+Exports never name the folders files came from: absolute paths found in a garment file, or given on the command line, are cut down to the file name. Zip archives carry no time stamps. Names and textures chosen by the author of the garment are kept as they are.
 
 ## Tests
 

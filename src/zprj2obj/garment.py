@@ -8,7 +8,7 @@ import re
 import struct
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .pac import GarmentArchive, open_garment_archive, open_garment_file
@@ -29,6 +29,8 @@ class FabricMaterial:
     diffuse_texture: str | None = None
     opacity_texture: str | None = None
     normal_texture: str | None = None
+    preset: str | None = None
+    physical: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -128,8 +130,38 @@ def _as_str(v: Any, default: str = "") -> str:
     return default
 
 
+def without_folder(name: str) -> str:
+    """Cut the folder from an absolute Windows or POSIX path, so that outputs never name somebody's folders. Other names stay."""
+    return PureWindowsPath(name).name if re.match(r"[A-Za-z]:[\\/]|[\\/]", name) else name
+
+
+def _shortest(v: float) -> float:
+    """0.0003 in place of 0.0003000000142492354: the shortest number that is the same 32-bit float."""
+    for digits in range(6, 10):
+        short = float(f"{v:.{digits}g}")
+        try:
+            if struct.pack("<f", short) == struct.pack("<f", v):
+                return short
+        except OverflowError:
+            break
+    return v
+
+
+def _numbers(tree: dict[str, Any]) -> dict[str, Any]:
+    """The finite numbers of a parsed map, nested maps included. Text and binary data are left out."""
+    out: dict[str, Any] = {}
+    for key, v in tree.items():
+        if isinstance(v, dict):
+            out[key] = _numbers(v)
+        elif isinstance(v, (bool, int)):
+            out[key] = v
+        elif isinstance(v, float) and math.isfinite(v):
+            out[key] = _shortest(v)
+    return out
+
+
 def _sanitize_name(name: str, fallback: str) -> str:
-    s = re.sub(r"[^\w.\-]+", "_", name.strip())
+    s = re.sub(r"[^\w.\-]+", "_", without_folder(name.strip()))
     return s or fallback
 
 
@@ -206,6 +238,10 @@ def _extract_fabrics(root: dict[str, Any], embedded_files: dict[str, bytes]) -> 
                 elif diff_tex is None:
                     diff_tex = resolved
 
+        physical = fab.get("mapPhysical")
+        physical = physical if isinstance(physical, dict) else {}
+        preset = _as_str(physical.get("qsPhysicalPropertyNameUTF8")) or _as_str(physical.get("qsPhysicalPropertyName"))
+
         out.append(
             FabricMaterial(
                 index=idx,
@@ -217,6 +253,8 @@ def _extract_fabrics(root: dict[str, Any], embedded_files: dict[str, bytes]) -> 
                 diffuse_texture=diff_tex,
                 opacity_texture=opac_tex,
                 normal_texture=norm_tex,
+                preset=without_folder(preset) or None,
+                physical=_numbers(physical),
             )
         )
     return out

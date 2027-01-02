@@ -1,4 +1,4 @@
-"""Offline converter from Marvelous Designer / CLO3D (.zprj / .zpac) to Wavefront OBJ + MTL."""
+"""Offline converter from Marvelous Designer / CLO3D (.zprj / .zpac) to Wavefront OBJ + MTL + fabric properties."""
 
 from .garment import (
     ButtonMesh,
@@ -8,7 +8,7 @@ from .garment import (
     load_garment,
     load_garment_bytes,
 )
-from .obj_writer import write_obj
+from .obj_writer import write_obj, write_zip
 from .pac import RawValue, open_garment_archive, parse_pac
 
 __all__ = [
@@ -22,4 +22,5 @@ __all__ = [
     "open_garment_archive",
     "parse_pac",
     "write_obj",
+    "write_zip",
 ]

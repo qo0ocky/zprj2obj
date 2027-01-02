@@ -9,3 +9,6 @@ build/
 *.mtl
 *.zprj
 *.zpac
+*.zip
+*.fabric.json
+*_textures/

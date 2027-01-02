@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
+import json
+import math
 import struct
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
-from zprj2obj import load_garment_bytes, parse_pac, write_obj
+from zprj2obj import load_garment_bytes, parse_pac, write_obj, write_zip
+from zprj2obj.cli import main
 
 
 def _pack_map(entries: list[tuple[str, int, bytes]]) -> bytes:
@@ -35,7 +39,18 @@ def _pack_var_list(elem_type: int, items: list[bytes]) -> bytes:
     return bytes(buf)
 
 
-def _make_synthetic_zprj(flipped: bool = False) -> bytes:
+PHYSICAL = {"fSuK": 100000.0, "fSvK": 50000.0, "fHK": 10000.0, "fBuK": 600.0, "fBvK": 2000.0, "fDensity": 0.0003, "fThickness": 0.5, "fFriction": 0.03}
+
+
+def _pack_physical(numbers: dict[str, float], preset: str = "Denim") -> bytes:
+    raw = _pack_map([("fMassDensity", 0x06, struct.pack("<f", 0.25))])
+    return _pack_map(
+        [(k, 0x06, struct.pack("<f", v)) for k, v in numbers.items()]
+        + [("enFabricType", 0x05, struct.pack("<I", 2)), ("qsPhysicalPropertyNameUTF8", 0x0F, preset.encode()), ("mapRawData", 0x16, raw)]
+    )
+
+
+def _make_synthetic_zprj(flipped: bool = False, physical: bytes | None = None, textures: dict[str, bytes] | None = None, fabric_name: str = "CottonBlue") -> bytes:
     verts = [(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.0, 200.0, 0.0)]
     rest = [(0.0, 0.0), (100.0, 0.0), (0.0, 200.0)]
     tris = [(0, 1, 2)]
@@ -77,12 +92,15 @@ def _make_synthetic_zprj(flipped: bool = False) -> bytes:
         ]
     )
     base_col = _pack_map([("v4Color", 0x0C, struct.pack("<4f", 0.2, 0.4, 0.8, 1.0))])
-    face_mat = _pack_map([("mapBaseColor", 0x16, base_col)])
+    textures = textures or {}
+    tex_items = [_pack_map([("qsFileNameUTF8", 0x0F, name.encode())]) for name in textures]
+    face_mat = _pack_map([("mapBaseColor", 0x16, base_col), *([("listTexture", 0x14, _pack_var_list(0x16, tex_items))] if tex_items else [])])
     mat2d = _pack_map([("listFaceMaterial", 0x14, _pack_var_list(0x16, [face_mat]))])
     fabric = _pack_map(
         [
-            ("qsNameUTF8", 0x0F, b"CottonBlue"),
+            ("qsNameUTF8", 0x0F, fabric_name.encode()),
             ("mapMaterial2D", 0x16, mat2d),
+            *([("mapPhysical", 0x16, physical)] if physical is not None else []),
         ]
     )
     plist = _pack_map([("listPattern", 0x14, _pack_var_list(0x16, [pat]))])
@@ -97,6 +115,8 @@ def _make_synthetic_zprj(flipped: bool = False) -> bytes:
     zpac_buf = io.BytesIO()
     with zipfile.ZipFile(zpac_buf, "w") as z:
         z.writestr("test.pac", pac)
+        for name, data in textures.items():
+            z.writestr(name, data)
     zprj_buf = io.BytesIO()
     with zipfile.ZipFile(zprj_buf, "w") as z:
         z.writestr("test.zpac", zpac_buf.getvalue())
@@ -174,6 +194,147 @@ class TestZprj2Obj(unittest.TestCase):
         self.assertAlmostEqual(uvs[0][1], 0.420, places=5)
         self.assertAlmostEqual(uvs[1][0], 0.520, places=5)
         self.assertAlmostEqual(uvs[2][1], 0.430, places=5)
+
+    def _run(self, *args: str | Path) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def _fabric_json(self, physical: bytes | None) -> dict:
+        garment = load_garment_bytes(_make_synthetic_zprj(physical=physical), "test.zprj")
+        with tempfile.TemporaryDirectory() as td:
+            write_obj(garment, Path(td) / "g.obj")
+            return json.loads((Path(td) / "g.fabric.json").read_text(encoding="utf-8"))
+
+    def test_fabric_json_links_numbers_to_material_and_patterns(self) -> None:
+        q = self._fabric_json(_pack_physical(PHYSICAL))
+        self.assertEqual((q["format"], q["version"]), ("zprj2obj.fabric", 1))
+        self.assertEqual(len(q["fabrics"]), 1)
+        f = q["fabrics"][0]
+        self.assertEqual((f["name"], f["preset"], f["patterns"]), ("CottonBlue", "Denim", ["FrontPanel"]))
+
+    def test_fabric_json_keeps_raw_numbers(self) -> None:
+        raw = self._fabric_json(_pack_physical(PHYSICAL))["fabrics"][0]["raw"]
+        self.assertEqual(raw["fSuK"], 100000.0)
+        self.assertEqual(raw["fDensity"], 0.0003)  # not 0.0003000000142492354
+        self.assertEqual(raw["enFabricType"], 2)
+        self.assertEqual(raw["mapRawData"], {"fMassDensity": 0.25})
+        self.assertNotIn("qsPhysicalPropertyNameUTF8", raw)
+
+    def test_fabric_json_converts_to_si(self) -> None:
+        si = self._fabric_json(_pack_physical(PHYSICAL))["fabrics"][0]["si"]
+        expected = {
+            "stretch_stiffness_u_n_per_m": 100.0,
+            "stretch_stiffness_v_n_per_m": 50.0,
+            "shear_stiffness_n_per_m": 10.0,
+            "bending_stiffness_u_n_m": 6e-7,
+            "bending_stiffness_v_n_m": 2e-6,
+            "areal_density_kg_per_m2": 0.3,
+            "thickness_m": 0.0005,
+            "friction_coefficient": 0.03,
+        }
+        self.assertEqual(set(si), set(expected))
+        for k, v in expected.items():
+            self.assertTrue(math.isclose(si[k], v, rel_tol=1e-6), (k, si[k], v))
+
+    def test_fabric_json_without_physical_data(self) -> None:
+        f = self._fabric_json(None)["fabrics"][0]
+        self.assertEqual((f["preset"], f["si"], f["raw"]), (None, {}, {}))
+
+    def test_fabric_json_leaves_out_numbers_json_cannot_hold(self) -> None:
+        f = self._fabric_json(_pack_physical({"fSuK": float("nan"), "fSvK": float("inf"), "fHK": 1000.0}))["fabrics"][0]
+        self.assertEqual(f["si"], {"shear_stiffness_n_per_m": 1.0})
+        self.assertNotIn("fSuK", f["raw"])
+
+    def test_write_fabric_can_be_switched_off(self) -> None:
+        garment = load_garment_bytes(_make_synthetic_zprj(physical=_pack_physical(PHYSICAL)), "test.zprj")
+        with tempfile.TemporaryDirectory() as td:
+            write_obj(garment, Path(td) / "g.obj", write_fabric=False)
+            self.assertEqual(sorted(p.name for p in Path(td).iterdir()), ["g.mtl", "g.obj"])
+
+    def test_cli_writes_one_zip_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "dress.zprj"
+            src.write_bytes(_make_synthetic_zprj(physical=_pack_physical(PHYSICAL), textures={"blue.png": b"picture"}))
+            code, _, err = self._run(src)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(sorted(p.name for p in Path(td).iterdir()), ["dress.zip", "dress.zprj"])
+            with zipfile.ZipFile(Path(td) / "dress.zip") as z:
+                self.assertEqual(sorted(z.namelist()), ["dress.fabric.json", "dress.mtl", "dress.obj", "dress_textures/blue.png"])
+                self.assertEqual(z.read("dress_textures/blue.png"), b"picture")
+                self.assertIn("map_Kd dress_textures/blue.png", z.read("dress.mtl").decode())
+                self.assertIn("mtllib dress.mtl", z.read("dress.obj").decode())
+
+    def test_cli_obj_output_keeps_loose_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "dress.zprj"
+            src.write_bytes(_make_synthetic_zprj())
+            self.assertEqual(self._run(src, "-o", Path(td) / "out" / "a.obj")[0], 0)
+            self.assertEqual(sorted(p.name for p in (Path(td) / "out").iterdir()), ["a.fabric.json", "a.mtl", "a.obj"])
+
+    def test_cli_no_fabric(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "dress.zprj"
+            src.write_bytes(_make_synthetic_zprj())
+            self.assertEqual(self._run(src, "--no-fabric")[0], 0)
+            with zipfile.ZipFile(Path(td) / "dress.zip") as z:
+                self.assertEqual(sorted(z.namelist()), ["dress.mtl", "dress.obj"])
+
+    def test_cli_refuses_other_output_types(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "dress.zprj"
+            src.write_bytes(_make_synthetic_zprj())
+            code, _, err = self._run(src, "-o", Path(td) / "dress.rar")
+            self.assertEqual(code, 1)
+            self.assertIn(".zip or .obj", err)
+
+    def test_cli_never_overwrites_its_input(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "dress.zip"
+            data = _make_synthetic_zprj()
+            src.write_bytes(data)
+            code, _, err = self._run(src)
+            self.assertEqual(code, 1)
+            self.assertIn("overwrite", err)
+            self.assertEqual(src.read_bytes(), data)
+
+    def test_zip_says_nothing_about_when_or_where_it_was_made(self) -> None:
+        garment = load_garment_bytes(_make_synthetic_zprj(physical=_pack_physical(PHYSICAL)), "test.zprj")
+        with tempfile.TemporaryDirectory() as td:
+            a, b = Path(td) / "a" / "g.zip", Path(td) / "b" / "g.zip"
+            write_zip(garment, a)
+            write_zip(garment, b)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            with zipfile.ZipFile(a) as z:
+                self.assertEqual({i.date_time for i in z.infolist()}, {(1980, 1, 1, 0, 0, 0)})
+
+    def test_no_folder_names_in_any_output(self) -> None:
+        for folder in ("C:\\Users\\somebody\\cloth\\", "/home/somebody/cloth/"):
+            physical = _pack_physical(PHYSICAL, preset=f"{folder}Denim.psp")
+            garment = load_garment_bytes(_make_synthetic_zprj(physical=physical), f"{folder}test.zprj")
+            with tempfile.TemporaryDirectory() as td:
+                picture = Path(td) / "somebody" / "baked.png"
+                picture.parent.mkdir()
+                picture.write_bytes(b"picture")
+                write_zip(garment, Path(td) / "g.zip", override_diffuse_map=str(picture))
+                with zipfile.ZipFile(Path(td) / "g.zip") as z:
+                    for name in z.namelist():
+                        self.assertNotIn(b"somebody", name.encode() + z.read(name), name)
+                    self.assertEqual(z.read("g_textures/baked.png"), b"picture")
+                    self.assertIn("map_Kd g_textures/baked.png", z.read("g.mtl").decode())
+                    self.assertEqual(json.loads(z.read("g.fabric.json"))["fabrics"][0]["preset"], "Denim.psp")
+
+    def test_folder_names_are_cut_from_fabric_names(self) -> None:
+        for name, expected in (("D:\\somebody\\wool.zfab", "wool.zfab"), ("/home/somebody/wool.zfab", "wool.zfab"), ("Front/Back", "Front_Back")):
+            self.assertEqual(load_garment_bytes(_make_synthetic_zprj(fabric_name=name), "test.zprj").fabrics[0].name, expected)
+
+    def test_missing_diffuse_map_is_reported(self) -> None:
+        garment = load_garment_bytes(_make_synthetic_zprj(), "test.zprj")
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(FileNotFoundError):
+                write_zip(garment, Path(td) / "g.zip", override_diffuse_map=str(Path(td) / "none.png"))
+            self.assertEqual(list(Path(td).iterdir()), [])
 
     def test_truncated_pac_raises(self) -> None:
         with self.assertRaises(ValueError):

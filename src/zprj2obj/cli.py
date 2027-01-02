@@ -10,18 +10,18 @@ import zipfile
 from pathlib import Path
 
 from .garment import load_garment
-from .obj_writer import write_obj
+from .obj_writer import write_obj, write_zip
 
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="zprj2obj",
-        description="Convert Marvelous Designer / CLO3D (.zprj / .zpac) garments to Wavefront OBJ + MTL.",
+        description="Convert Marvelous Designer / CLO3D (.zprj / .zpac) garments to Wavefront OBJ + MTL + fabric properties, in one zip.",
     )
     sub = p.add_subparsers(dest="cmd")
 
     # `zprj2obj convert ...` (also default when invoked without subcommand)
-    conv = sub.add_parser("convert", help="Convert a .zprj or .zpac file to OBJ + MTL")
+    conv = sub.add_parser("convert", help="Convert a .zprj or .zpac file to a zip with OBJ, MTL, textures and fabric properties")
     _add_convert_args(conv)
 
     info = sub.add_parser("info", help="Inspect patterns, fabrics, buttons, and UVs in a .zprj / .zpac file")
@@ -34,7 +34,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _add_convert_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("input", help="Path to .zprj, .zpac, or .pac file")
-    p.add_argument("-o", "--output", help="Output .obj path (defaults to <input_stem>.obj)")
+    p.add_argument("-o", "--output", help="Output .zip, or .obj for loose files (default: <input_stem>.zip)")
     p.add_argument(
         "--scale",
         type=float,
@@ -59,7 +59,8 @@ def _add_convert_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-buttons", action="store_true", help="Exclude embedded .btn button meshes")
     p.add_argument("--no-split", action="store_true", help="Do not emit per-pattern OBJ groups (g)")
     p.add_argument("--no-mtl", action="store_true", help="Do not write .mtl or extract embedded textures")
-    p.add_argument("--diffuse-map", help="Optional external diffuse texture path to reference in .mtl (e.g. baked atlas PNG)")
+    p.add_argument("--no-fabric", action="store_true", help="Do not write physical fabric properties (.fabric.json)")
+    p.add_argument("--diffuse-map", help="Picture to use as diffuse texture of all fabrics (e.g. baked atlas PNG); it is copied into the output")
     p.add_argument("--traceback", action="store_true", help="Print full Python traceback on errors")
 
 
@@ -85,8 +86,13 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(garment.summary(include_hidden=args.include_hidden), ensure_ascii=False, indent=2))
             return 0
 
-        out_path = Path(args.output) if args.output else in_path.with_suffix(".obj")
-        stats = write_obj(
+        out_path = Path(args.output) if args.output else in_path.with_suffix(".zip")
+        writers = {".zip": write_zip, ".obj": write_obj}
+        if out_path.suffix.lower() not in writers:
+            raise ValueError(f"Output must end in .zip or .obj: {out_path}")
+        if out_path.resolve() == in_path.resolve():
+            raise ValueError(f"This would overwrite the input; choose another name with -o: {out_path}")
+        stats = writers[out_path.suffix.lower()](
             garment,
             out_path,
             scale=args.scale,
@@ -98,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
             include_buttons=not args.no_buttons,
             split_patterns=not args.no_split,
             write_mtl=not args.no_mtl,
+            write_fabric=not args.no_fabric,
             override_diffuse_map=args.diffuse_map,
         )
         print(
