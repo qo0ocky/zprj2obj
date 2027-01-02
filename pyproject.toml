@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zprj2obj"
-version = "0.2.0"
+version = "0.3.0"
 description = "Offline, zero-dependency Python converter from Marvelous Designer / CLO3D (.zprj / .zpac) garments to Wavefront OBJ + MTL + physical fabric properties."
 readme = "README.md"
 license = "MIT"

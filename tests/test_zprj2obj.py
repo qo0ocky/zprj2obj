@@ -12,8 +12,9 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from zprj2obj import load_garment_bytes, parse_pac, write_obj, write_zip
+from zprj2obj import ButtonMesh, load_garment_bytes, parse_pac, write_obj, write_zip
 from zprj2obj.cli import main
+from zprj2obj.obj_writer import build_files
 
 
 def _pack_map(entries: list[tuple[str, int, bytes]]) -> bytes:
@@ -50,7 +51,7 @@ def _pack_physical(numbers: dict[str, float], preset: str = "Denim") -> bytes:
     )
 
 
-def _make_synthetic_zprj(flipped: bool = False, physical: bytes | None = None, textures: dict[str, bytes] | None = None, fabric_name: str = "CottonBlue") -> bytes:
+def _make_synthetic_zprj(flipped: bool = False, physical: bytes | None = None, textures: dict[str, bytes] | None = None, fabric_name: str = "CottonBlue", look: dict[str, float | tuple[float, ...]] | None = None, color: bool = True, rendering_thickness: float = 2.0) -> bytes:
     verts = [(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.0, 200.0, 0.0)]
     rest = [(0.0, 0.0), (100.0, 0.0), (0.0, 200.0)]
     tris = [(0, 1, 2)]
@@ -86,7 +87,7 @@ def _make_synthetic_zprj(flipped: bool = False, physical: bytes | None = None, t
             ("bPatternVisible3D", 0x01, b"\x01"),
             ("bArchive", 0x01, b"\x00"),
             ("bNormalFlippedPattern", 0x01, b"\x01" if flipped else b"\x00"),
-            ("fAdditionalRenderingThickness", 0x06, struct.pack("<f", 2.0)),
+            ("fAdditionalRenderingThickness", 0x06, struct.pack("<f", rendering_thickness)),
             ("baPosition3D", 0x0F, ba_pos),
             ("mapFabricShape2D", 0x16, fs2d),
         ]
@@ -94,7 +95,8 @@ def _make_synthetic_zprj(flipped: bool = False, physical: bytes | None = None, t
     base_col = _pack_map([("v4Color", 0x0C, struct.pack("<4f", 0.2, 0.4, 0.8, 1.0))])
     textures = textures or {}
     tex_items = [_pack_map([("qsFileNameUTF8", 0x0F, name.encode())]) for name in textures]
-    face_mat = _pack_map([("mapBaseColor", 0x16, base_col), *([("listTexture", 0x14, _pack_var_list(0x16, tex_items))] if tex_items else [])])
+    look_items = [(k, 0x0C, struct.pack("<4f", *v)) if isinstance(v, tuple) else (k, 0x06, struct.pack("<f", v)) for k, v in (look or {}).items()]
+    face_mat = _pack_map([*([("mapBaseColor", 0x16, base_col)] if color else []), *look_items, *([("listTexture", 0x14, _pack_var_list(0x16, tex_items))] if tex_items else [])])
     mat2d = _pack_map([("listFaceMaterial", 0x14, _pack_var_list(0x16, [face_mat]))])
     fabric = _pack_map(
         [
@@ -246,6 +248,47 @@ class TestZprj2Obj(unittest.TestCase):
         f = self._fabric_json(_pack_physical({"fSuK": float("nan"), "fSvK": float("inf"), "fHK": 1000.0}))["fabrics"][0]
         self.assertEqual(f["si"], {"shear_stiffness_n_per_m": 1.0})
         self.assertNotIn("fSuK", f["raw"])
+
+    def _files(self, **fixture) -> tuple[dict, str]:
+        garment = load_garment_bytes(_make_synthetic_zprj(**fixture), "test.zprj")
+        files, _ = build_files(garment, "g")
+        return json.loads(files["g.fabric.json"])["fabrics"][0], files["g.mtl"].decode()
+
+    def test_look_is_taken_from_the_file(self) -> None:
+        look = {"fGlossiness": 0.7, "fReflectionIntensity": 0.4, "fMetalness": 0.1, "fShininess": 83.5, "v4Specular": (0.28, 0.27, 0.26, 1.0)}
+        fabric, mtl = self._files(look=look)
+        self.assertEqual(
+            fabric["look"],
+            {"base_color": [0.2, 0.4, 0.8], "opacity": 1.0, "glossiness": 0.7, "reflection_intensity": 0.4, "metalness": 0.1, "shininess": 83.5, "specular_color": [0.28, 0.27, 0.26]},
+        )
+        for line in ("Kd 0.2000 0.4000 0.8000", "Ks 0.2800 0.2700 0.2600", "Ns 83.5000", "d 1.0000", "Pm 0.1000"):
+            self.assertIn(line, mtl.splitlines())
+
+    def test_values_the_file_does_not_have_are_not_made_up(self) -> None:
+        fabric, mtl = self._files(color=False)
+        self.assertEqual(fabric["look"], {})
+        self.assertEqual([q for q in mtl.splitlines() if q and not q.startswith("#")], ["newmtl CottonBlue"])
+
+    def test_button_material_has_no_made_up_values(self) -> None:
+        garment = load_garment_bytes(_make_synthetic_zprj(), "test.zprj")
+        garment.buttons.append(ButtonMesh(0, "Button_0", 0, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], [(0.0, 0.0)] * 3, [(0, 1, 2)]))
+        mtl = build_files(garment, "g")[0]["g.mtl"].decode()
+        self.assertEqual(mtl.split("newmtl Button")[1].strip(), "")
+
+    def test_thick_uses_the_fabric_thickness_if_the_pattern_has_none(self) -> None:
+        raw = _make_synthetic_zprj(physical=_pack_physical({"fThickness": 0.5}), rendering_thickness=0.0)
+        obj = build_files(load_garment_bytes(raw, "test.zprj"), "g", thick=True, scale=1.0)[0]["g.obj"].decode()
+        self.assertEqual({float(q.split()[3]) for q in obj.splitlines() if q.startswith("v ")}, {0.25, -0.25})
+
+    def test_thick_without_any_thickness_asks_for_one(self) -> None:
+        garment = load_garment_bytes(_make_synthetic_zprj(rendering_thickness=0.0), "test.zprj")
+        with self.assertRaisesRegex(ValueError, "thickness"):
+            build_files(garment, "g", thick=True)
+        self.assertEqual(build_files(garment, "g", thick=True, thickness_mm=1.0)[1]["vertices"], 6)
+
+    def test_info_of_a_fabric_without_color(self) -> None:
+        q = load_garment_bytes(_make_synthetic_zprj(color=False), "test.zprj").summary()["fabrics"][0]
+        self.assertEqual((q["base_color"], q["opacity"]), (None, None))
 
     def test_write_fabric_can_be_switched_off(self) -> None:
         garment = load_garment_bytes(_make_synthetic_zprj(physical=_pack_physical(PHYSICAL)), "test.zprj")

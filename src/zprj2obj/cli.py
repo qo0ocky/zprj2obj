@@ -52,7 +52,7 @@ def _add_convert_args(p: argparse.ArgumentParser) -> None:
         "--thickness-mm",
         type=float,
         default=None,
-        help="Override shell thickness in mm when --thick is enabled (default: pattern thickness or 0.8 mm)",
+        help="Override shell thickness in mm when --thick is enabled (default: thickness of the pattern, or else of its fabric)",
     )
     p.add_argument("--no-rim", action="store_true", help="Skip boundary rim faces in --thick mode")
     p.add_argument("--include-hidden", action="store_true", help="Include archived or 3D-hidden patterns")

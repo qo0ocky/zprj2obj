@@ -22,15 +22,12 @@ Tri = tuple[int, int, int]
 class FabricMaterial:
     index: int
     name: str
-    base_color: tuple[float, float, float, float] = (0.8, 0.8, 0.8, 1.0)
-    diffuse_color: tuple[float, float, float, float] = (0.8, 0.8, 0.8, 1.0)
-    opacity: float = 1.0
-    roughness: float = 0.7
     diffuse_texture: str | None = None
     opacity_texture: str | None = None
     normal_texture: str | None = None
     preset: str | None = None
     physical: dict[str, Any] = field(default_factory=dict)
+    look: dict[str, Any] = field(default_factory=dict)  # only what the file holds, see _look()
 
 
 @dataclass
@@ -109,8 +106,8 @@ class Garment:
                 {
                     "index": f.index,
                     "name": f.name,
-                    "base_color": [round(c, 3) for c in f.base_color],
-                    "opacity": round(f.opacity, 3),
+                    "base_color": f.look.get("base_color"),
+                    "opacity": f.look.get("opacity"),
                     "diffuse_texture": f.diffuse_texture,
                     "opacity_texture": f.opacity_texture,
                     "normal_texture": f.normal_texture,
@@ -160,6 +157,24 @@ def _numbers(tree: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _look(material: dict[str, Any]) -> dict[str, Any]:
+    """Color, opacity and gloss of a face material, as far as the file holds them. Nothing is filled in for what is missing."""
+    out: dict[str, Any] = {}
+    base = material.get("mapBaseColor")
+    color = base.get("v4Color") if isinstance(base, dict) else None
+    if isinstance(color, tuple) and len(color) == 4 and all(map(math.isfinite, color)):
+        out["base_color"] = [_shortest(c) for c in color[:3]]
+        out["opacity"] = _shortest(color[3])
+    for key, name in (("fGlossiness", "glossiness"), ("fReflectionIntensity", "reflection_intensity"), ("fMetalness", "metalness"), ("fShininess", "shininess")):
+        v = material.get(key)
+        if isinstance(v, float) and math.isfinite(v):
+            out[name] = _shortest(v)
+    specular = material.get("v4Specular")
+    if isinstance(specular, tuple) and len(specular) == 4 and all(map(math.isfinite, specular)):
+        out["specular_color"] = [_shortest(c) for c in specular[:3]]
+    return out
+
+
 def _sanitize_name(name: str, fallback: str) -> str:
     s = re.sub(r"[^\w.\-]+", "_", without_folder(name.strip()))
     return s or fallback
@@ -198,27 +213,14 @@ def _extract_fabrics(root: dict[str, Any], embedded_files: dict[str, bytes]) -> 
                     if isinstance(cw, dict):
                         face_mats = cw.get("listFaceMaterial") or []
 
-        base_col = (0.8, 0.8, 0.8, 1.0)
-        diff_col = (0.8, 0.8, 0.8, 1.0)
-        opacity = 1.0
-        roughness = 0.7
+        look: dict[str, Any] = {}
         diff_tex = None
         opac_tex = None
         norm_tex = None
 
         if face_mats and isinstance(face_mats[0], dict):
             fm = face_mats[0]
-            mbc = fm.get("mapBaseColor")
-            if isinstance(mbc, dict) and isinstance(mbc.get("v4Color"), tuple):
-                base_col = mbc["v4Color"]
-            mdc = fm.get("mapDiffuseColor")
-            if isinstance(mdc, dict) and isinstance(mdc.get("v4Color"), tuple):
-                diff_col = mdc["v4Color"]
-            opacity = float(base_col[3]) if len(base_col) == 4 else 1.0
-            if isinstance(fm.get("fOpacity"), (int, float)):
-                opacity = min(opacity, float(fm["fOpacity"]))
-            if isinstance(fm.get("fRoughnessIntensity"), (int, float)):
-                roughness = float(fm["fRoughnessIntensity"])
+            look = _look(fm)
 
             for tex in fm.get("listTexture") or []:
                 if not isinstance(tex, dict):
@@ -246,15 +248,12 @@ def _extract_fabrics(root: dict[str, Any], embedded_files: dict[str, bytes]) -> 
             FabricMaterial(
                 index=idx,
                 name=unique_name,
-                base_color=base_col,
-                diffuse_color=diff_col,
-                opacity=max(0.0, min(1.0, opacity)),
-                roughness=max(0.0, min(1.0, roughness)),
                 diffuse_texture=diff_tex,
                 opacity_texture=opac_tex,
                 normal_texture=norm_tex,
                 preset=without_folder(preset) or None,
                 physical=_numbers(physical),
+                look=look,
             )
         )
     return out

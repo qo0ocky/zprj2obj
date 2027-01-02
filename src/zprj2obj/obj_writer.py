@@ -106,14 +106,12 @@ def _mtl_files(
         fabrics = [FabricMaterial(index=0, name="DefaultFabric")]
 
     for fab in fabrics:
-        r, g, b, _ = fab.base_color
         lines.append(f"newmtl {fab.name}")
-        lines.append("Ka 0.0000 0.0000 0.0000")
-        lines.append(f"Kd {r:.4f} {g:.4f} {b:.4f}")
-        lines.append("Ks 0.0500 0.0500 0.0500")
-        lines.append(f"Ns {max(1.0, (1.0 - fab.roughness) * 100.0):.2f}")
-        lines.append(f"d {fab.opacity:.4f}")
-        lines.append("illum 2")
+        # Only values that the garment file holds: whatever is missing is left to the program that reads the MTL.
+        for key, word in (("base_color", "Kd"), ("specular_color", "Ks"), ("shininess", "Ns"), ("opacity", "d"), ("metalness", "Pm")):
+            if key in fab.look:
+                v = fab.look[key]
+                lines.append(" ".join([word, *(f"{q:.4f}" for q in (v if isinstance(v, list) else [v]))]))
         if override:
             lines.append(f"map_Kd {override}")
         else:
@@ -129,18 +127,7 @@ def _mtl_files(
         lines.append("")
 
     if has_buttons:
-        lines.extend(
-            [
-                "newmtl Button",
-                "Ka 0.0000 0.0000 0.0000",
-                "Kd 0.8500 0.8500 0.8500",
-                "Ks 0.3000 0.3000 0.3000",
-                "Ns 60.00",
-                "d 1.0000",
-                "illum 2",
-                "",
-            ]
-        )
+        lines += ["newmtl Button", ""]
 
     return {f"{stem}.mtl": "\n".join(lines).encode("utf-8"), **files}
 
@@ -206,7 +193,10 @@ def build_files(
             uvs = pat.uvs_atlas
 
         if thick:
-            t_mm = thickness_mm if thickness_mm is not None else (pat.thickness_mm if pat.thickness_mm > 0.0 else 0.8)
+            own = fab_by_idx.get(pat.fabric_index)
+            t_mm = thickness_mm or pat.thickness_mm or (own.physical.get("fThickness") if own else None)
+            if not t_mm or t_mm <= 0.0:
+                raise ValueError(f"Pattern {pat.name} has no thickness in the garment file; give one in mm (--thickness-mm)")
             verts_out, uvs_out, norms_out, tris_out = _thicken_mesh(
                 scaled_v, uvs, pat.triangles, t_mm * scale, stitch_rim=stitch_rim
             )

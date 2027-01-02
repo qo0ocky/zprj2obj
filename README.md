@@ -1,6 +1,6 @@
 # zprj2obj
 
-Offline, zero-dependency Python parser and converter for Marvelous Designer / CLO3D garment files (`.zprj` and `.zpac`) to standard Wavefront `.obj` + `.mtl`, with the physical fabric properties as JSON.
+Offline, zero-dependency Python parser and converter for Marvelous Designer / CLO3D garment files (`.zprj` and `.zpac`) to standard Wavefront `.obj` + `.mtl`, with the physical properties and the look of the fabrics as JSON.
 
 No Marvelous Designer or CLO3D installation is required.
 
@@ -26,11 +26,12 @@ uv sync
   - `pattern`: exports physical 2D rest pattern coordinates (`baRest` scaled to output units) for downstream cloth simulation pipelines.
 - **Thin & Thick Export**:
   - `--thin` (default): clean single-layer mid-surface mesh.
-  - `--thick`: generates front/back offset shells plus stitched boundary rim using each pattern's rendering thickness (or `--thickness-mm`).
+  - `--thick`: generates front/back offset shells plus stitched boundary rim using each pattern's rendering thickness, or else that of its fabric (or `--thickness-mm`).
 - **Buttons (`.btn`) & Fabric Materials**:
   - Extracts button meshes embedded inside `.btn` entries transformed by `m4OffsetMatrix` (disable with `--no-buttons`).
-  - Exports `.mtl` with fabric base/diffuse colors, opacity, and embedded textures extracted from the `.zpac` archive.
-- **Physical Fabric Properties** — stretch, shear, bending, weight, thickness and friction of every fabric as `.fabric.json` (disable with `--no-fabric`), see [below](#fabric-properties).
+  - Exports `.mtl` with color, specular color, shininess, opacity and metalness of the fabrics, and embedded textures extracted from the `.zpac` archive.
+- **Nothing Made Up** — a value the garment file does not hold is left out of the outputs, not replaced by a default.
+- **Fabric Properties** — stretch, shear, bending, weight, thickness and friction, as well as color, opacity and gloss of every fabric as `.fabric.json` (disable with `--no-fabric`), see [below](#fabric-properties).
 - **One Zip by Default** — all files of a garment in one archive; an output name ending in `.obj` writes loose files instead.
 
 ## Usage
@@ -64,7 +65,7 @@ write_obj(garment, "garment.obj", write_fabric=False)  # loose files, same optio
 
 ## Fabric Properties
 
-OBJ and MTL have no place for physical properties, so they are written to `garment.fabric.json`. `name` is the material name in the OBJ (`usemtl`) and the MTL (`newmtl`), `patterns` lists the pattern pieces made of that fabric.
+OBJ and MTL have no place for most properties of a fabric, so they are written to `garment.fabric.json`. `name` is the material name in the OBJ (`usemtl`) and the MTL (`newmtl`), `patterns` lists the pattern pieces made of that fabric.
 
 ```json
 {
@@ -88,7 +89,16 @@ OBJ and MTL have no place for physical properties, so they are written to `garme
         "thickness_m": 0.0005,
         "friction_coefficient": 0.03
       },
-      "raw": { "fSuK": 100000.0, "fBuK": 100.0, "fDensity": 0.0003 }
+      "raw": { "fSuK": 100000.0, "fBuK": 100.0, "fDensity": 0.0003 },
+      "look": {
+        "base_color": [1.0, 1.0, 1.0],
+        "opacity": 1.0,
+        "glossiness": 0.5,
+        "reflection_intensity": 0.15,
+        "metalness": 0.0,
+        "shininess": 28.7632,
+        "specular_color": [0.075, 0.075, 0.075]
+      }
     }
   ]
 }
@@ -98,6 +108,7 @@ OBJ and MTL have no place for physical properties, so they are written to `garme
 
 - `raw` holds every number of the fabric's physical properties as stored in the garment file, under its original key.
 - `si` holds the same values in SI units, for the keys listed in `raw_units`. A value the file does not contain is left out.
+- `look` holds the appearance of the front face as stored, without conversion. Many authors leave it at the defaults of Marvelous Designer and paint textures in another program; where such textures exist, they say more.
 - The file format is not documented. The units follow published CLO fabric data and were checked for plausibility against named fabric presets (a 468 g/m² rib knit is stored as 0.000468).
 - `u` and `v` are the two fabric directions as named in the file. Which one is weft and which one is warp has not been verified.
 - The values belong to the solver of Marvelous Designer / CLO3D. Other solvers may need their own calibration.

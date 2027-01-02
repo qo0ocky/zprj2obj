@@ -1,4 +1,4 @@
-"""Physical fabric properties as JSON, for cloth simulation in other programs."""
+"""Physical properties and look of the fabrics as JSON, for cloth simulation and rendering in other programs."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ def fabric_json(fabrics: list[FabricMaterial], patterns: Iterable[PatternMesh], 
                 "patterns": users.get(f.index, []),
                 "si": {name: float(f"{f.physical[key] * factor:.7g}") for key, _, name, factor in _KNOWN if key in f.physical},
                 "raw": f.physical,
+                "look": f.look,
             }
             for f in fabrics
         ],
